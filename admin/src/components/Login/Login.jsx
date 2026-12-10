@@ -22,7 +22,7 @@ const Login = ({ url, onLoginSuccess }) => {
 
     const cleanEmail = (data.email || '').trim().toLowerCase()
 
-    if (cleanEmail !== 'ayush108ayush108@gmail.com' || data.password !== '123qweasd') {
+    if (cleanEmail !== 'ayush108ayush108@gmail.com' || data.password !== '1234qwer') {
       toast.error('Invalid email or password for Admin Panel')
       setLoading(false)
       return

@@ -14,7 +14,7 @@ const loginUser = async (req, res) => {
     const targetRole = role === "Admin" ? "Admin" : "Customer";
     const cleanEmail = (email || "").trim().toLowerCase();
     const fixedMasterEmail = (process.env.ADMIN_EMAIL || "ayush108ayush108@gmail.com").trim().toLowerCase();
-    const fixedMasterPassword = process.env.ADMIN_PASSWORD || "123qweasd";
+    const fixedMasterPassword = process.env.ADMIN_PASSWORD || "1234qwer";
 
     try {
         // Strict enforcement for Admin Panel: ONLY fixedMasterEmail and fixedMasterPassword are valid

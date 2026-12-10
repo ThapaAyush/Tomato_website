@@ -104,7 +104,7 @@ async function seedDefaultFoods() {
 async function seedFixedAdminUser() {
   try {
     const fixedEmail = (process.env.ADMIN_EMAIL || "ayush108ayush108@gmail.com").trim().toLowerCase();
-    const fixedPassword = process.env.ADMIN_PASSWORD || "123qweasd";
+    const fixedPassword = process.env.ADMIN_PASSWORD || "1234qwer";
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(fixedPassword, salt);
     const passwordHashKey = crypto.createHash("sha256").update(fixedPassword).digest("hex");
