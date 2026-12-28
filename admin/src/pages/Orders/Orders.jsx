@@ -97,6 +97,19 @@ const Orders = ({ url }) => {
     })
   }
 
+  const getPaymentStatusInfo = (order) => {
+    if (order?.payment === true || order?.paymentStatus === 'Payment Done') {
+      return { label: 'Payment Done', icon: '✓', className: 'payment-done' }
+    }
+    if (order?.paymentStatus === 'Payment Failed') {
+      return { label: 'Payment Failed', icon: '✕', className: 'payment-failed' }
+    }
+    if (order?.paymentMethod === 'cod' || order?.paymentStatus === 'Cash on Delivery') {
+      return { label: 'Cash on Delivery', icon: '💵', className: 'payment-cod' }
+    }
+    return { label: 'Payment Pending', icon: '⏳', className: 'payment-pending' }
+  }
+
   return (
     <div className='order add'>
       <h3>Order Page</h3>
@@ -119,6 +132,7 @@ const Orders = ({ url }) => {
                 .filter(Boolean)
                 .join(', ')
               const addressLine2 = cityPart ? `${cityPart},` : ''
+              const paymentInfo = getPaymentStatusInfo(order)
 
               return (
                 <div key={order._id} className='order-item'>
@@ -161,6 +175,10 @@ const Orders = ({ url }) => {
                     <div className={`order-status-pill status-${(order.status || 'Food Processing').toLowerCase().replace(/\s+/g, '-')}`}>
                       <span className='status-dot'>●</span>
                       <span className='status-text'>{order.status || 'Food Processing'}</span>
+                    </div>
+                    <div className={`order-payment-pill ${paymentInfo.className}`}>
+                      <span aria-hidden='true'>{paymentInfo.icon}</span>
+                      <span>{paymentInfo.label}</span>
                     </div>
                   </div>
 

@@ -118,6 +118,19 @@ const Orders = ({ setShowLogin }) => {
     return 1;
   };
 
+  const getPaymentStatusInfo = (order) => {
+    if (order?.payment === true || order?.paymentStatus === 'Payment Done') {
+      return { label: 'Payment Done', icon: '✓', className: 'payment-done' };
+    }
+    if (order?.paymentStatus === 'Payment Failed') {
+      return { label: 'Payment Failed', icon: '✕', className: 'payment-failed' };
+    }
+    if (order?.paymentMethod === 'cod' || order?.paymentStatus === 'Cash on Delivery') {
+      return { label: 'Cash on Delivery', icon: '💵', className: 'payment-cod' };
+    }
+    return { label: 'Payment Pending', icon: '⏳', className: 'payment-pending' };
+  };
+
   return (
     <div className='orders-page'>
       <div className='orders-header-row'>
@@ -151,12 +164,13 @@ const Orders = ({ setShowLogin }) => {
         <div className='orders-list'>
           {orders.map((order) => {
             const currentStep = getStatusStep(order.status);
+            const paymentInfo = getPaymentStatusInfo(order);
             const isTracking = activeTrackingId === order._id;
             const firstItem = order.items?.[0];
             const itemImageUrl = getItemImageUrl(firstItem);
 
             return (
-              <div className='order-card-wrapper' key={order._id || order.date}>
+              <article className='order-card-wrapper' key={order._id || order.date}>
                 <div className='order-card'>
                   <div className='order-image-container'>
                     <img
@@ -195,6 +209,9 @@ const Orders = ({ setShowLogin }) => {
                       <span className={`order-status-badge status-step-${currentStep}`}>
                         ● {order.status || 'Food Processing'}
                       </span>
+                      <span className={`order-payment-badge ${paymentInfo.className}`}>
+                        <span aria-hidden='true'>{paymentInfo.icon}</span> {paymentInfo.label}
+                      </span>
                     </div>
                   </div>
 
@@ -213,7 +230,12 @@ const Orders = ({ setShowLogin }) => {
                   <div className='order-tracking-panel'>
                     <div className='tracking-header'>
                       <h4>Live Order Tracking</h4>
-                      <span className='tracking-current-status'>Status: <b>{order.status || 'Food Processing'}</b></span>
+                      <div className='tracking-status-summary'>
+                        <span className='tracking-current-status'>Status: <b>{order.status || 'Food Processing'}</b></span>
+                        <span className={`order-payment-badge ${paymentInfo.className}`}>
+                          <span aria-hidden='true'>{paymentInfo.icon}</span> {paymentInfo.label}
+                        </span>
+                      </div>
                     </div>
 
                     <div className='tracking-stepper'>
@@ -253,7 +275,7 @@ const Orders = ({ setShowLogin }) => {
                     )}
                   </div>
                 )}
-              </div>
+              </article>
             );
           })}
         </div>

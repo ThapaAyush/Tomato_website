@@ -1,6 +1,7 @@
 import orderModel from "../models/orderModel.js";
 import userModel from "../models/userModels.js";
 import Razorpay from "razorpay";
+import crypto from "crypto";
 
 const listOrders = async (req, res) => {
     try {
@@ -82,15 +83,18 @@ const getUserOrders = async (req, res) => {
     }
 };
 
+const razorpayKeyId = process.env.RAZORPAY_KEY_ID || "rzp_test_TiBnINgVMFIutq";
+const razorpayKeySecret = process.env.RAZORPAY_KEY_SECRET || "9MSzaaD044GAz1ysehpcDIyy";
+
 const razorpay = new Razorpay({
-    key_id: process.env.RAZORPAY_KEY_ID || "rzp_test_TiBnINgVMFIutq",
-    key_secret: process.env.RAZORPAY_KEY_SECRET || "9MSzaaD044GAz1ysehpcDIyy"
+    key_id: razorpayKeyId,
+    key_secret: razorpayKeySecret
 });
 
 const placeOrder = async (req, res) => {
     try {
         const userId = req.body?.userId || req.userId;
-        const { items, amount, address, paymentMethod = "cod", promoCode = "", discount = 0 } = req.body;
+        const { items, amount, address, paymentMethod = "razorpay", promoCode = "", discount = 0 } = req.body;
 
         if (!userId) {
             return res.json({ success: false, message: "Please login to place an order" });
@@ -100,36 +104,46 @@ const placeOrder = async (req, res) => {
             return res.json({ success: false, message: "Cart items are required" });
         }
 
-        const newOrder = new orderModel({
-            userId,
-            items,
-            amount: Number(amount || 0),
-            address,
-            payment: false,
-            status: "Food Processing",
-            promoCode: String(promoCode || ""),
-            discount: Number(discount || 0)
-        });
-
-        await newOrder.save();
-        await userModel.findByIdAndUpdate(userId, { cartData: {} });
+        const numericAmount = Number(amount || 0);
+        if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+            return res.json({ success: false, message: "Valid order amount is required" });
+        }
 
         if (paymentMethod === "cod") {
+            const newOrder = new orderModel({
+                userId,
+                items,
+                amount: numericAmount,
+                address,
+                payment: false,
+                paymentMethod: "cod",
+                paymentStatus: "Cash on Delivery",
+                status: "Food Processing",
+                promoCode: String(promoCode || ""),
+                discount: Number(discount || 0)
+            });
+
+            await newOrder.save();
+            await userModel.findByIdAndUpdate(userId, { cartData: {} });
+
             return res.json({
                 success: true,
                 paymentMethod: "cod",
+                paymentStatus: "Cash on Delivery",
                 orderId: newOrder._id,
                 message: "Order placed successfully (Cash on Delivery)"
             });
         }
 
+        // For online payment, create ONLY the Razorpay order first.
+        // The food order is created in MongoDB only after Razorpay payment succeeds & is verified.
         try {
-            const totalAmount = Math.max(100, Math.round(Number(amount || 0) * 100));
+            const totalAmount = Math.max(100, Math.round(numericAmount * 100));
 
             const razorpayOrder = await razorpay.orders.create({
                 amount: totalAmount,
                 currency: "INR",
-                receipt: String(newOrder._id),
+                receipt: `rcpt_${String(userId).slice(-8)}_${Date.now()}`,
                 notes: {
                     userId,
                     address: typeof address === "object" ? JSON.stringify(address) : String(address || "")
@@ -139,27 +153,162 @@ const placeOrder = async (req, res) => {
             return res.json({
                 success: true,
                 paymentMethod: "razorpay",
-                key: process.env.RAZORPAY_KEY_ID || "rzp_test_TiBnINgVMFIutq",
+                key: razorpayKeyId,
                 order: {
                     id: razorpayOrder.id,
                     amount: razorpayOrder.amount,
                     currency: razorpayOrder.currency
-                },
-                orderId: newOrder._id
+                }
             });
         } catch (rzpError) {
-            console.error("Razorpay order error, placing as COD fallback:", rzpError.message || rzpError);
+            console.error("Razorpay order creation error:", rzpError.message || rzpError);
             return res.json({
-                success: true,
-                paymentMethod: "cod",
-                orderId: newOrder._id,
-                message: "Order placed successfully! (Payment gateway unavailable, converted to Cash on Delivery)"
+                success: false,
+                paymentStatus: "Payment Failed",
+                message: "Payment Failed: Unable to initialize Razorpay payment. Your order was not placed."
             });
         }
 
     } catch (error) {
         console.log("placeOrder error:", error);
         res.json({ success: false, message: error.message || "Failed to place order" });
+    }
+};
+
+// Verify Razorpay payment and create order ONLY if payment is successful
+const verifyOrder = async (req, res) => {
+    try {
+        const userId = req.body?.userId || req.userId;
+        const {
+            razorpay_order_id,
+            razorpay_payment_id,
+            razorpay_signature,
+            items,
+            amount,
+            address,
+            promoCode = "",
+            discount = 0
+        } = req.body;
+
+        if (!userId) {
+            return res.json({
+                success: false,
+                paymentStatus: "Payment Failed",
+                message: "Please login to verify payment and place your order"
+            });
+        }
+
+        if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
+            return res.json({
+                success: false,
+                paymentStatus: "Payment Failed",
+                message: "Payment Failed: Missing Razorpay payment details. Order was not placed."
+            });
+        }
+
+        if (!items || !items.length) {
+            return res.json({
+                success: false,
+                paymentStatus: "Payment Failed",
+                message: "Cart items are required to complete the order"
+            });
+        }
+
+        // 1. Cryptographically verify Razorpay signature
+        const generatedSignature = crypto
+            .createHmac("sha256", razorpayKeySecret)
+            .update(`${razorpay_order_id}|${razorpay_payment_id}`)
+            .digest("hex");
+
+        const isSignatureValid =
+            generatedSignature.length === String(razorpay_signature).length &&
+            crypto.timingSafeEqual(
+                Buffer.from(generatedSignature, "utf8"),
+                Buffer.from(String(razorpay_signature), "utf8")
+            );
+
+        if (!isSignatureValid) {
+            return res.json({
+                success: false,
+                paymentStatus: "Payment Failed",
+                message: "Payment Failed: Razorpay signature verification failed. Order was not placed."
+            });
+        }
+
+        // 2. Verify payment status directly with Razorpay API
+        const rzpPayment = await razorpay.payments.fetch(razorpay_payment_id);
+        if (!rzpPayment || rzpPayment.order_id !== razorpay_order_id) {
+            return res.json({
+                success: false,
+                paymentStatus: "Payment Failed",
+                message: "Payment Failed: Payment does not match Razorpay order. Order was not placed."
+            });
+        }
+
+        if (rzpPayment.status !== "captured" && rzpPayment.status !== "authorized") {
+            return res.json({
+                success: false,
+                paymentStatus: "Payment Failed",
+                message: `Payment Failed: Razorpay reported status "${rzpPayment.status}". Order was not placed.`
+            });
+        }
+
+        const expectedPaise = Math.max(100, Math.round(Number(amount || 0) * 100));
+        if (Number(rzpPayment.amount) !== expectedPaise) {
+            return res.json({
+                success: false,
+                paymentStatus: "Payment Failed",
+                message: "Payment Failed: Paid amount does not match order total. Order was not placed."
+            });
+        }
+
+        // Prevent duplicate order creation on retried verify calls
+        const existingOrder = await orderModel.findOne({ razorpayOrderId: razorpay_order_id });
+        if (existingOrder) {
+            return res.json({
+                success: true,
+                orderId: existingOrder._id,
+                payment: true,
+                paymentStatus: "Payment Done",
+                paymentMethod: "razorpay",
+                message: "Payment Done! Order confirmed."
+            });
+        }
+
+        // 3. Create order and clear user cart only after verified Razorpay payment
+        const newOrder = new orderModel({
+            userId,
+            items,
+            amount: Number(amount || 0),
+            address,
+            payment: true,
+            paymentMethod: "razorpay",
+            paymentStatus: "Payment Done",
+            razorpayOrderId: razorpay_order_id,
+            razorpayPaymentId: razorpay_payment_id,
+            status: "Food Processing",
+            promoCode: String(promoCode || ""),
+            discount: Number(discount || 0)
+        });
+
+        await newOrder.save();
+        await userModel.findByIdAndUpdate(userId, { cartData: {} });
+
+        return res.json({
+            success: true,
+            orderId: newOrder._id,
+            payment: true,
+            paymentStatus: "Payment Done",
+            paymentMethod: "razorpay",
+            message: "Payment Done! Order placed successfully."
+        });
+    } catch (error) {
+        console.error("verifyOrder error:", error.message || error);
+        return res.json({
+            success: false,
+            paymentStatus: "Payment Failed",
+            message: "Payment Failed: Unable to verify payment with Razorpay. Order was not placed."
+        });
     }
 };
 
@@ -197,4 +346,4 @@ const cancelOrder = async (req, res) => {
     }
 };
 
-export { placeOrder, listOrders, getUserOrders, updateStatus, cancelOrder };
+export { placeOrder, verifyOrder, listOrders, getUserOrders, updateStatus, cancelOrder };

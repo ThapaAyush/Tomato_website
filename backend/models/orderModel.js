@@ -8,6 +8,10 @@ const orderSchema = new mongoose.Schema({
   status: { type: String, default: "Food Processing" },
   date: { type: Date, default: Date.now },
   payment: { type: Boolean, default: false },
+  paymentMethod: { type: String, default: "" },
+  paymentStatus: { type: String, default: "" },
+  razorpayOrderId: { type: String, default: "" },
+  razorpayPaymentId: { type: String, default: "" },
   promoCode: { type: String, default: "" },
   discount: { type: Number, default: 0 }
 })

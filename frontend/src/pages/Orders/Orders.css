@@ -280,6 +280,48 @@
   color: #2e7d32;
 }
 
+.order-payment-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+
+.order-payment-badge.payment-done {
+  background: #dcfce7;
+  color: #166534;
+  border-color: #86efac;
+}
+
+.order-payment-badge.payment-failed {
+  background: #fee2e2;
+  color: #b91c1c;
+  border-color: #fca5a5;
+}
+
+.order-payment-badge.payment-cod {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #fde68a;
+}
+
+.order-payment-badge.payment-pending {
+  background: #f1f5f9;
+  color: #475569;
+  border-color: #cbd5e1;
+}
+
+.tracking-status-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .order-actions {
   display: flex;
   align-items: center;

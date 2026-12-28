@@ -20,7 +20,8 @@ const PlaceOrder = ({ setShowLogin }) => {
 
   const navigate = useNavigate();
   const [submitting, setSubmitting] = useState(false);
-  const [paymentMethod, setPaymentMethod] = useState("cod");
+  const [verifyingPayment, setVerifyingPayment] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState("razorpay");
   const [isCustomCity, setIsCustomCity] = useState(false);
   const [isCustomState, setIsCustomState] = useState(false);
   const [countryCode, setCountryCode] = useState("+91");
@@ -115,7 +116,21 @@ const PlaceOrder = ({ setShowLogin }) => {
   };
 
   const [orderSuccessData, setOrderSuccessData] = useState(null);
+  const [paymentFailedData, setPaymentFailedData] = useState(null);
   const [errorMessage, setErrorMessage] = useState("");
+
+  useEffect(() => {
+    const handleEscape = (e) => {
+      if (e.key !== "Escape") return;
+      if (paymentFailedData) {
+        setPaymentFailedData(null);
+      } else if (orderSuccessData) {
+        navigate("/orders");
+      }
+    };
+    window.addEventListener("keydown", handleEscape);
+    return () => window.removeEventListener("keydown", handleEscape);
+  }, [paymentFailedData, orderSuccessData, navigate]);
 
   const handleOrderSuccess = (orderInfo) => {
     if (typeof clearCart === "function") {
@@ -128,14 +143,24 @@ const PlaceOrder = ({ setShowLogin }) => {
     } catch (e) {
       console.warn("Could not clear saved cart:", e);
     }
+    setPaymentFailedData(null);
     setErrorMessage("");
     setOrderSuccessData(orderInfo);
   };
 
-  // Place order
-  const placeOrder = async (event) => {
-    event.preventDefault();
+  const handlePaymentFailure = (reason, payableAmount, paymentId = "") => {
+    const cleanReason = reason || "Payment could not be completed through Razorpay. Your order was not placed.";
+    setErrorMessage(`Payment Failed: ${cleanReason}`);
+    setPaymentFailedData({
+      reason: cleanReason,
+      amount: payableAmount,
+      paymentId,
+    });
+  };
+
+  const startOrderCheckout = async () => {
     setErrorMessage("");
+    setPaymentFailedData(null);
 
     const activeToken = token || localStorage.getItem("token");
 
@@ -168,30 +193,29 @@ const PlaceOrder = ({ setShowLogin }) => {
       return;
     }
 
+    const fullPhone = `${countryCode} ${phoneDigits.trim()}`.trim();
+    if (!phoneDigits.trim()) {
+      setErrorMessage("Please enter your phone number to receive delivery updates.");
+      return;
+    }
+
+    const discount = typeof getDiscountAmount === "function" ? getDiscountAmount() : 0;
+    const payableAmount = Math.max(0, totalAmount - discount) + 2;
+
+    const orderPayload = {
+      address: {
+        ...data,
+        phone: fullPhone,
+      },
+      items: orderItems,
+      amount: payableAmount,
+      discount: discount,
+      promoCode: promoCode || null,
+      paymentMethod: paymentMethod,
+    };
+
     try {
       setSubmitting(true);
-
-      const fullPhone = `${countryCode} ${phoneDigits.trim()}`.trim();
-      if (!phoneDigits.trim()) {
-        setErrorMessage("Please enter your phone number to receive delivery updates.");
-        setSubmitting(false);
-        return;
-      }
-
-      const discount = typeof getDiscountAmount === "function" ? getDiscountAmount() : 0;
-      const payableAmount = Math.max(0, totalAmount - discount) + 2;
-
-      const orderPayload = {
-        address: {
-          ...data,
-          phone: fullPhone,
-        },
-        items: orderItems,
-        amount: payableAmount,
-        discount: discount,
-        promoCode: promoCode || null,
-        paymentMethod: paymentMethod,
-      };
 
       const response = await axios.post(
         `${url}/api/order/place`,
@@ -205,16 +229,24 @@ const PlaceOrder = ({ setShowLogin }) => {
 
       // Check backend response
       if (!response.data?.success) {
-        setErrorMessage(response.data?.message || "Unable to create order. Please try again.");
-        setSubmitting(false);
+        const msg = response.data?.message || "Unable to start payment. Please try again.";
+        if (msg.toLowerCase().includes("login") || msg.toLowerCase().includes("authorized") || msg.toLowerCase().includes("token")) {
+          setErrorMessage(msg);
+          if (setShowLogin) setShowLogin(true);
+        } else if (paymentMethod === "razorpay" || response.data?.paymentStatus === "Payment Failed") {
+          handlePaymentFailure(msg, payableAmount);
+        } else {
+          setErrorMessage(msg);
+        }
         return;
       }
 
-      // If Cash on Delivery or fallback
-      if (paymentMethod === "cod" || response.data?.paymentMethod === "cod") {
+      // Cash on Delivery flow (only when explicitly chosen)
+      if (paymentMethod === "cod" && response.data?.paymentMethod === "cod") {
         handleOrderSuccess({
           orderId: response.data?.orderId || `ORD-${Date.now().toString().slice(-6)}`,
           paymentMethod: "cod",
+          paymentStatus: "Cash on Delivery",
           amount: payableAmount,
           items: orderItems,
           address: {
@@ -226,42 +258,29 @@ const PlaceOrder = ({ setShowLogin }) => {
         return;
       }
 
-      // Razorpay Online Payment Flow
+      // Razorpay Online Payment Flow — order proceeds ONLY after successful Razorpay verification
       const razorpayLoaded = await loadRazorpayScript();
 
       if (!razorpayLoaded) {
-        handleOrderSuccess({
-          orderId: response.data?.orderId || `ORD-${Date.now().toString().slice(-6)}`,
-          paymentMethod: "cod",
-          amount: payableAmount,
-          items: orderItems,
-          address: {
-            ...data,
-            phone: fullPhone,
-          },
-          note: "Payment gateway script could not load. Order confirmed with Cash on Delivery!",
-          placedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        });
+        handlePaymentFailure(
+          "Unable to load Razorpay payment gateway. Your order was not placed.",
+          payableAmount
+        );
         return;
       }
 
       const { key, order } = response.data;
 
       if (!key || !order || !order.id) {
-        // Safe fallback
-        handleOrderSuccess({
-          orderId: response.data?.orderId || `ORD-${Date.now().toString().slice(-6)}`,
-          paymentMethod: "cod",
-          amount: payableAmount,
-          items: orderItems,
-          address: {
-            ...data,
-            phone: fullPhone,
-          },
-          placedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        });
+        handlePaymentFailure(
+          "Invalid Razorpay order details received. Your order was not placed.",
+          payableAmount
+        );
         return;
       }
+
+      let paymentHandled = false;
+      let lastPaymentError = "";
 
       const options = {
         key: key,
@@ -270,19 +289,63 @@ const PlaceOrder = ({ setShowLogin }) => {
         name: "Tomato.",
         description: "Food order payment",
         order_id: order.id,
-        handler: function (razorpayResponse) {
-          handleOrderSuccess({
-            orderId: response.data?.orderId || razorpayResponse?.razorpay_order_id || `ORD-${Date.now().toString().slice(-6)}`,
-            paymentId: razorpayResponse?.razorpay_payment_id,
-            paymentMethod: "razorpay",
-            amount: payableAmount,
-            items: orderItems,
-            address: {
-              ...data,
-              phone: fullPhone,
-            },
-            placedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          });
+        handler: async function (razorpayResponse) {
+          paymentHandled = true;
+          setPaymentFailedData(null);
+          setVerifyingPayment(true);
+          setSubmitting(true);
+
+          try {
+            const verifyResponse = await axios.post(
+              `${url}/api/order/verify`,
+              {
+                razorpay_order_id: razorpayResponse?.razorpay_order_id,
+                razorpay_payment_id: razorpayResponse?.razorpay_payment_id,
+                razorpay_signature: razorpayResponse?.razorpay_signature,
+                ...orderPayload,
+              },
+              {
+                headers: {
+                  token: activeToken,
+                },
+              }
+            );
+
+            if (verifyResponse.data?.success) {
+              handleOrderSuccess({
+                orderId: verifyResponse.data?.orderId || razorpayResponse?.razorpay_order_id,
+                paymentId: razorpayResponse?.razorpay_payment_id,
+                paymentMethod: "razorpay",
+                paymentStatus: "Payment Done",
+                amount: payableAmount,
+                items: orderItems,
+                address: {
+                  ...data,
+                  phone: fullPhone,
+                },
+                placedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              });
+            } else {
+              handlePaymentFailure(
+                verifyResponse.data?.message || "Payment verification failed via Razorpay. Your order was not placed.",
+                payableAmount,
+                razorpayResponse?.razorpay_payment_id || ""
+              );
+            }
+          } catch (verifyError) {
+            console.error("Razorpay verification error:", verifyError);
+            const verifyMsg =
+              verifyError.response?.data?.message ||
+              "Unable to verify payment with Razorpay. Your order was not placed.";
+            handlePaymentFailure(
+              verifyMsg,
+              payableAmount,
+              razorpayResponse?.razorpay_payment_id || ""
+            );
+          } finally {
+            setVerifyingPayment(false);
+            setSubmitting(false);
+          }
         },
         prefill: {
           name: `${data.firstName} ${data.lastName}`.trim(),
@@ -294,18 +357,12 @@ const PlaceOrder = ({ setShowLogin }) => {
         },
         modal: {
           ondismiss: function () {
-            handleOrderSuccess({
-              orderId: response.data?.orderId || `ORD-${Date.now().toString().slice(-6)}`,
-              paymentMethod: "cod",
-              amount: payableAmount,
-              items: orderItems,
-              address: {
-                ...data,
-                phone: fullPhone,
-              },
-              note: "Payment window was closed. Order confirmed with Cash on Delivery!",
-              placedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            });
+            if (paymentHandled) return;
+            setSubmitting(false);
+            const cancelReason = lastPaymentError
+              ? `${lastPaymentError} Your order was not placed.`
+              : "Razorpay payment was cancelled before completion. Your order was not placed.";
+            handlePaymentFailure(cancelReason, payableAmount);
           },
         },
       };
@@ -314,28 +371,35 @@ const PlaceOrder = ({ setShowLogin }) => {
 
       razorpay.on("payment.failed", function (failResponse) {
         console.error("Payment failed:", failResponse.error);
-        handleOrderSuccess({
-          orderId: response.data?.orderId || `ORD-${Date.now().toString().slice(-6)}`,
-          paymentMethod: "cod",
-          amount: payableAmount,
-          items: orderItems,
-          address: {
-            ...data,
-            phone: fullPhone,
-          },
-          note: "Payment failed. Order saved with Cash on Delivery!",
-          placedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        });
+        lastPaymentError =
+          failResponse?.error?.description ||
+          failResponse?.error?.reason ||
+          "Payment failed in Razorpay.";
+        handlePaymentFailure(
+          `${lastPaymentError} Your order was not placed.`,
+          payableAmount,
+          failResponse?.error?.metadata?.payment_id || ""
+        );
       });
 
       razorpay.open();
     } catch (error) {
       console.error("Place order error:", error);
-      const errMsg = error.response?.data?.message || "Server error while placing order. Please try again.";
-      setErrorMessage(errMsg);
+      const errMsg = error.response?.data?.message || "Server error while initiating payment. Your order was not placed.";
+      if (paymentMethod === "razorpay") {
+        handlePaymentFailure(errMsg, payableAmount);
+      } else {
+        setErrorMessage(errMsg);
+      }
     } finally {
       setSubmitting(false);
     }
+  };
+
+  // Place order form submission
+  const placeOrder = async (event) => {
+    event.preventDefault();
+    await startOrderCheckout();
   };
 
   // Redirect if cart is empty on mount (only when not showing the congratulations modal)
@@ -574,6 +638,23 @@ const PlaceOrder = ({ setShowLogin }) => {
           <div className="payment-options-section">
             <h3 className="payment-title">Payment Method</h3>
             <div className="payment-methods-grid">
+              <label className={`payment-method-card ${paymentMethod === "razorpay" ? "selected" : ""}`}>
+                <input
+                  type="radio"
+                  name="paymentMethod"
+                  value="razorpay"
+                  checked={paymentMethod === "razorpay"}
+                  onChange={() => setPaymentMethod("razorpay")}
+                />
+                <div className="payment-method-content">
+                  <span className="payment-icon">💳</span>
+                  <div>
+                    <span className="payment-name">Online Payment (Razorpay)</span>
+                    <span className="payment-desc">UPI, Cards, NetBanking — order proceeds after payment</span>
+                  </div>
+                </div>
+              </label>
+
               <label className={`payment-method-card ${paymentMethod === "cod" ? "selected" : ""}`}>
                 <input
                   type="radio"
@@ -590,23 +671,6 @@ const PlaceOrder = ({ setShowLogin }) => {
                   </div>
                 </div>
               </label>
-
-              <label className={`payment-method-card ${paymentMethod === "razorpay" ? "selected" : ""}`}>
-                <input
-                  type="radio"
-                  name="paymentMethod"
-                  value="razorpay"
-                  checked={paymentMethod === "razorpay"}
-                  onChange={() => setPaymentMethod("razorpay")}
-                />
-                <div className="payment-method-content">
-                  <span className="payment-icon">💳</span>
-                  <div>
-                    <span className="payment-name">Online Payment</span>
-                    <span className="payment-desc">UPI, Cards, NetBanking (Razorpay)</span>
-                  </div>
-                </div>
-              </label>
             </div>
           </div>
 
@@ -620,6 +684,7 @@ const PlaceOrder = ({ setShowLogin }) => {
                 className="clear-error-btn"
                 onClick={() => setErrorMessage("")}
                 title="Dismiss message"
+                aria-label="Dismiss error message"
               >
                 ✕
               </button>
@@ -627,12 +692,14 @@ const PlaceOrder = ({ setShowLogin }) => {
           )}
 
           {/* Submit button */}
-          <button type="submit" disabled={submitting}>
-            {submitting
+          <button type="submit" disabled={submitting || verifyingPayment}>
+            {verifyingPayment
+              ? "VERIFYING RAZORPAY PAYMENT..."
+              : submitting
               ? "PROCESSING ORDER..."
               : paymentMethod === "cod"
               ? "PLACE ORDER (CASH ON DELIVERY)"
-              : "PROCEED TO ONLINE PAYMENT"}
+              : "PROCEED TO RAZORPAY PAYMENT"}
           </button>
         </div>
       </div>
@@ -693,11 +760,11 @@ const PlaceOrder = ({ setShowLogin }) => {
             </div>
 
             <div className="congo-receipt-row payment-amount-row">
-              <div className="payment-mode-pill">
+              <div className={`payment-mode-pill ${orderSuccessData.paymentMethod === "cod" ? "mode-cod" : "mode-paid"}`}>
                 {orderSuccessData.paymentMethod === "cod" ? (
                   <span>💵 Cash on Delivery</span>
                 ) : (
-                  <span>💳 Online Paid</span>
+                  <span>✓ Payment Done</span>
                 )}
               </div>
               <div className="total-amount-pill">
@@ -740,6 +807,74 @@ const PlaceOrder = ({ setShowLogin }) => {
               onClick={() => navigate("/")}
             >
               Order More
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+
+    {/* PAYMENT FAILED MODAL (ORDER NOT PLACED) */}
+    {paymentFailedData && (
+      <div className="congo-modal-overlay" role="alertdialog" aria-modal="true" aria-labelledby="payment-failed-title">
+        <div className="congo-modal-card payment-failed-modal-card">
+          <button
+            type="button"
+            className="congo-modal-close"
+            onClick={() => setPaymentFailedData(null)}
+            title="Close"
+            aria-label="Close payment failed dialog"
+          >
+            ✕
+          </button>
+
+          <div className="payment-failed-badge-wrapper" aria-hidden="true">
+            <div className="payment-failed-badge-glow"></div>
+            <div className="payment-failed-badge-icon">✕</div>
+          </div>
+
+          <h2 id="payment-failed-title" className="congo-heading payment-failed-heading">
+            Payment Failed
+          </h2>
+          <p className="congo-lead payment-failed-lead">
+            Your order was not placed because the Razorpay payment did not complete.
+          </p>
+
+          <div className="congo-order-receipt payment-failed-receipt">
+            <div className="congo-receipt-row payment-amount-row">
+              <div className="payment-status-chip-failed">
+                <span>✕ Payment Failed</span>
+              </div>
+              <div className="total-amount-pill">
+                Amount: <strong>₹{paymentFailedData.amount}</strong>
+              </div>
+            </div>
+
+            <p className="payment-failed-reason-text">
+              {paymentFailedData.reason}
+            </p>
+
+            {paymentFailedData.paymentId && (
+              <p className="payment-failed-ref">
+                Reference ID: <strong>{paymentFailedData.paymentId}</strong>
+              </p>
+            )}
+          </div>
+
+          <div className="congo-actions">
+            <button
+              type="button"
+              className="congo-primary-btn payment-retry-btn"
+              onClick={startOrderCheckout}
+              disabled={submitting || verifyingPayment}
+            >
+              🔄 Retry Payment
+            </button>
+            <button
+              type="button"
+              className="congo-secondary-btn"
+              onClick={() => navigate("/cart")}
+            >
+              Back to Cart
             </button>
           </div>
         </div>
